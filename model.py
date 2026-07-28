@@ -36,8 +36,8 @@ tf.config.optimizer.set_experimental_options({"remapping": False})
 
 """Model blocks"""
 class AttnBlock(tf.keras.layers.Layer):
-	def __init__(self, channels=32):
-		super(AttnBlock,self).__init__()
+	def __init__(self, channels=32, **kwargs):
+		super(AttnBlock,self).__init__(**kwargs)
 		self.Wq = Conv3D(channels, (3, 3, 3), padding='same', kernel_initializer='he_uniform')
 		self.Wk = Conv3D(channels, (3, 3, 3), padding='same', kernel_initializer='he_uniform')
 		self.map = Conv3D(channels, (1, 1, 1), activation= 'sigmoid', padding='same', kernel_initializer='he_uniform')
@@ -49,8 +49,8 @@ class AttnBlock(tf.keras.layers.Layer):
 		return attn_map*query
     
 class EncodeBlock(tf.keras.layers.Layer):
-	def __init__(self, channels=32, alpha=0.2, dropout=0.3):
-		super(EncodeBlock,self).__init__()
+	def __init__(self, channels=32, alpha=0.2, dropout=0.3, **kwargs):
+		super(EncodeBlock,self).__init__(**kwargs)
 		self.conv1 = Conv3D(channels, (3, 3, 3), activation= 'linear', padding='same', kernel_initializer='he_uniform')
 		self.conv2 = Conv3D(channels, (3, 3, 3), activation= 'linear', padding='same', kernel_initializer='he_uniform')
 		self.norm = GroupNormalization(groups=int(channels/4), axis=4)
@@ -69,8 +69,8 @@ class EncodeBlock(tf.keras.layers.Layer):
 		return drop
 
 class DecodeBlock(tf.keras.layers.Layer):
-	def __init__(self, channels=32, alpha=0.2):
-		super(DecodeBlock,self).__init__()
+	def __init__(self, channels=32, alpha=0.2, **kwargs):
+		super(DecodeBlock,self).__init__(**kwargs)
 		self.transpose = Conv3DTranspose(channels, (2, 2, 2), strides=(2, 2, 2), padding='same', kernel_initializer='he_uniform')
 		self.conv = Conv3D(channels, (3, 3, 3), activation= 'linear', padding='same', kernel_initializer='he_uniform')
 		self.attn = AttnBlock(channels=channels)
@@ -93,8 +93,8 @@ class DecodeBlock(tf.keras.layers.Layer):
 		return norm2
     
 class UBlock(tf.keras.layers.Layer):
-	def __init__(self, channels=32, alpha=0.2):
-		super(UBlock,self).__init__()     
+	def __init__(self, channels=32, alpha=0.2, **kwargs):
+		super(UBlock,self).__init__(**kwargs)
 		self.conv1 = Conv3D(channels, (3, 3, 3), activation= 'linear', padding='same', kernel_initializer='he_uniform')
 		self.conv2 = Conv3D(int(channels/2), (3, 3, 3), activation= 'linear', padding='same', kernel_initializer='he_uniform')
 		self.norm = GroupNormalization(groups=int(channels/4), axis=4)
@@ -108,8 +108,8 @@ class UBlock(tf.keras.layers.Layer):
 		return activ2
     
 class EncoderOnlyOutput(tf.keras.layers.Layer):
-	def __init__(self, channels=64, alpha=0.2):
-		super(EncoderOnlyOutput,self).__init__()
+	def __init__(self, channels=64, alpha=0.2, **kwargs):
+		super(EncoderOnlyOutput,self).__init__(**kwargs)
 		self.flatten = Flatten()
 		self.dense1 = Dense(channels, activation='linear', kernel_initializer='he_uniform')
 		self.dense2 = Dense(2, activation='softmax') #classifier
@@ -133,26 +133,26 @@ class tUbeNet(tf.keras.Model):
         
     def build_model(self, encoder_only=False):        
         inputs = Input((*self.input_dims, 1))
-             
-        block1 = EncodeBlock(channels=32, alpha=self.alpha, dropout=self.dropout)(inputs)
-        block2 = EncodeBlock(channels=64, alpha=self.alpha, dropout=self.dropout)(block1)
-        block3 = EncodeBlock(channels=128, alpha=self.alpha, dropout=self.dropout)(block2)
-        block4 = EncodeBlock(channels=256, alpha=self.alpha, dropout=self.dropout)(block3)
-        block5 = EncodeBlock(channels=512, alpha=self.alpha, dropout=self.dropout)(block4)
-        
-        block6 = UBlock(channels=1024, alpha=self.alpha)(block5)
-        
+
+        block1 = EncodeBlock(channels=32, alpha=self.alpha, dropout=self.dropout, name='encode1')(inputs)
+        block2 = EncodeBlock(channels=64, alpha=self.alpha, dropout=self.dropout, name='encode2')(block1)
+        block3 = EncodeBlock(channels=128, alpha=self.alpha, dropout=self.dropout, name='encode3')(block2)
+        block4 = EncodeBlock(channels=256, alpha=self.alpha, dropout=self.dropout, name='encode4')(block3)
+        block5 = EncodeBlock(channels=512, alpha=self.alpha, dropout=self.dropout, name='encode5')(block4)
+
+        block6 = UBlock(channels=1024, alpha=self.alpha, name='ubottleneck')(block5)
+
         if encoder_only:
-            output = EncoderOnlyOutput(channels=64, alpha=self.alpha)(block6)
-            
+            output = EncoderOnlyOutput(channels=64, alpha=self.alpha, name='encoder_only_output')(block6)
+
         else:
-            upblock1 = DecodeBlock(channels=512, alpha=self.alpha)(block5, block6, attention=self.attention)
-            upblock2 = DecodeBlock(channels=256, alpha=self.alpha)(block4, upblock1, attention=self.attention)
-            upblock3 = DecodeBlock(channels=128, alpha=self.alpha)(block3, upblock2, attention=self.attention)
-            upblock4 = DecodeBlock(channels=64, alpha=self.alpha)(block2, upblock3, attention=self.attention)
-            upblock5 = DecodeBlock(channels=32, alpha=self.alpha)(block1, upblock4, attention=self.attention)
-    
-            output = Conv3D(self.n_classes, (1, 1, 1), activation='softmax')(upblock5)
+            upblock1 = DecodeBlock(channels=512, alpha=self.alpha, name='decode1')(block5, block6, attention=self.attention)
+            upblock2 = DecodeBlock(channels=256, alpha=self.alpha, name='decode2')(block4, upblock1, attention=self.attention)
+            upblock3 = DecodeBlock(channels=128, alpha=self.alpha, name='decode3')(block3, upblock2, attention=self.attention)
+            upblock4 = DecodeBlock(channels=64, alpha=self.alpha, name='decode4')(block2, upblock3, attention=self.attention)
+            upblock5 = DecodeBlock(channels=32, alpha=self.alpha, name='decode5')(block1, upblock4, attention=self.attention)
+
+            output = Conv3D(self.n_classes, (1, 1, 1), activation='softmax', name='classifier')(upblock5)
             
         model = Model(inputs=inputs, outputs=output) 
         return model
