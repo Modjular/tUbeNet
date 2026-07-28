@@ -9,7 +9,7 @@ tUbeNet is a 3D convolutional neural network (CNN) for semantic segmentation of 
 ![github_fig](https://github.com/natalie11/tUbeNet/assets/30265332/49dde486-2e54-41e1-98cc-f83f6f910688)
 
 ## Installation
-tUbetnet uses Python 3.11 and Tensorflow 2.20. You can create an environment for running tUbenet using **pip** or **conda**.
+tUbeNet uses Python 3.11 and PyTorch. You can create an environment for running tUbenet using **pip** or **conda**.
 
 ### Option 1: Conda
 First install anaconda or miniconda following the instructions [here](https://www.anaconda.com/docs/getting-started/anaconda/install).
@@ -32,9 +32,20 @@ python -m venv '\path\to\environment'
 pip install -r requirements.txt
 ```
 
-**Note on GPU usage:** tUbenet has been tested with CUDA 12.9 and cudnn 9.3 (pinned in requirements.txt and tubenet_env.yml). These versions are compatible with Nvidia GPUs with the Pascal microachritecture (e.g. GeForce GTX 10 series) and newer. GPU users will need a Nvidia driver >=525.60.13. On memory usage: the pre-trained model was trained on two 8 GB Nvidia GeForce GTX 1080 GPUs, but tUbeNet is also compatible with single GPU training. Peak memory usage was measured at 5.49 GB when training on a single GPU. Inference time was 222 ms per 64x64x64 volume when run on a single GPU.
+**Note on GPU usage:** `requirements.txt`/`tubenet_env.yml` install the CPU-only PyTorch build by default, which works unmodified on Windows, macOS, and Linux. For GPU support, install a CUDA-enabled build via PyTorch's own index instead (see the comment in `requirements.txt`, or [pytorch.org/get-started](https://pytorch.org/get-started/locally/) for the command matching your platform and CUDA version) — no need to hand-pick individual `nvidia-*` packages the way the old TensorFlow-based setup required.
 
-**Note for Windows/ MacOS users:** TensorFlow no longer supports GPU usage on Windows or Mac. You can still run tUbnet with CPU only - just make sure you DELETE the Nvidia packages from requirements.txt / tubenet_env.yml before installing. Or see [tensorflow's website](https://www.tensorflow.org/install/pip#windows-wsl2) for instructions on using Windows Subsystem for Linux (WSL) to allow GPU utilization on a Windows machine. 
+*Historical performance numbers (pre-PyTorch-migration, TensorFlow/Keras): the pre-trained model was trained on two 8 GB Nvidia GeForce GTX 1080 GPUs (compatible with single-GPU training too), peak memory usage 5.49 GB on a single GPU, inference time 222 ms per 64x64x64 volume on a single GPU. These haven't yet been re-measured for the PyTorch implementation — treat them as rough historical reference, not a current benchmark.*
+
+### Migrating an existing TensorFlow/Keras checkpoint
+
+If you have a model trained with an older version of tUbeNet (TensorFlow/Keras, `.h5`/`.weights.h5`), including the pretrained weights linked above, convert it to the PyTorch checkpoint format with:
+```
+python scripts/convert_tf_to_torch_weights.py \
+    --tf_weights 'path\to\pretrained_model.weights.h5' \
+    --out 'path\to\pretrained_model.pt' \
+    --n_classes 2 --input_dims 64
+```
+This requires both TensorFlow and PyTorch installed (`pip install -r requirements.txt -r requirements-parity-test.txt`) — only needed once per checkpoint.
 
 ## How to use
 
@@ -110,7 +121,7 @@ python train.py \
     --data_headers 'path\to\train\headers' \
     --val_headers 'path\to\test\headers' \
     --model_path 'path\to\model_output' \
-    --model_weights_file 'path\pretrained_model.weights.h5' \
+    --model_weights_file 'path\pretrained_model.pt' \
     --output_path 'path\to\prediction' \
     --n_epochs 50 \
     --steps_per_epoch 200 \
@@ -151,7 +162,7 @@ Use test.py to evaluate a trained model on labeled test data. This will generate
 ```
 python test.py \
     --data_headers 'path\to\data\headers' \
-    --model_path 'path\pretrained_model.weights.h5' \
+    --model_path 'path\pretrained_model.pt' \
     --output_path 'path\to\prediction' \
     --volume_dims 64 \
     --overlap 32 \
@@ -179,7 +190,7 @@ Use predict.py for running inference (label predicition) on new data without lab
 ```
 python predict.py \
     --data_headers 'path\to\data\headers' \
-    --model_path 'path\pretrained_model.weights.h5' \
+    --model_path 'path\pretrained_model.pt' \
     --output_path 'path\to\prediction' \
     --tiff_path 'path\to\tiff_outputs' \
     --volume_dims 64 64 64 \
@@ -206,6 +217,26 @@ Key arguments:
 Zarr segmentations in --output_path.
 
 ```--preview``` → Use this flag to save prediction previews at regular intervals throughout inference. This is useful for checking the the model prediction is sensible without having to wait for the entire image to be processed.
+
+## Development / testing
+
+The test suite uses pytest:
+```
+pip install pytest
+pytest                    # routine suite, PyTorch only
+pytest -m "not slow"      # skip the slower end-to-end tests
+pytest -m parity          # on-demand TF-vs-PyTorch parity checks (see below)
+```
+
+Most tests only need PyTorch. A small number of on-demand tests (marked
+`parity`) compare the PyTorch model against the archived TensorFlow/Keras
+implementation in `legacy_tf/` for the full assembled model and end-to-end
+inference — these need both frameworks installed
+(`pip install -r requirements.txt -r requirements-parity-test.txt`) and
+aren't part of routine test runs. Smaller-scale parity checks (loss/metric
+functions, individual model blocks) instead compare against cached
+reference arrays in `tests/reference_data/`, so they run without
+TensorFlow.
 
 ## Citing
 If you use this model in any published work, please cite our [paper](https://doi.org/10.1093/biomethods/bpaf087).

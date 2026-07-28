@@ -2,7 +2,7 @@
 preprocessing.py). These guard the documented CLI surface staying stable across the
 TF -> PyTorch migration -- README-documented commands should keep working unchanged.
 
-train.py/predict.py/test.py import `model_torch.py`, which requires PyTorch to be
+train.py/predict.py/test.py import `model.py`, which requires PyTorch to be
 installed; these tests are skipped if it isn't available.
 """
 import argparse

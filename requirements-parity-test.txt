@@ -1,0 +1,8 @@
+# Dual-framework environment for the on-demand parity tests (pytest -m parity)
+# and for regenerating tests/reference_data/ via
+# scripts/generate_tf_reference_arrays.py. Not needed for normal
+# training/inference use -- see requirements.txt for that.
+#
+#   pip install -r requirements.txt -r requirements-parity-test.txt pytest
+
+tensorflow>=2.20.0

@@ -1,5 +1,6 @@
-"""Behavioural tests for VesselPatchDataset (tUbeNet_classes_torch.py), the
-PyTorch port of tUbeNet_classes.DataGenerator.
+"""Behavioural tests for tUbeNet_classes.VesselPatchDataset, the PyTorch
+implementation replacing the archived Keras `DataGenerator` (see legacy_tf/
+and the tf-keras-final git tag).
 
 Per the migration plan, this does NOT chase bit-exact RNG-call-order parity
 with the original Keras Sequence (random/np.random streams interleave
@@ -19,8 +20,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tUbeNet_classes import DataDir
-from tUbeNet_classes_torch import VesselPatchDataset
+from tUbeNet_classes import DataDir, VesselPatchDataset
 
 
 def _write_zarr(tmp_path, name, array):

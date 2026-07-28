@@ -15,8 +15,8 @@ torch = pytest.importorskip("torch")
 
 import tUbeNet_functions as tube
 from tUbeNet_classes import DataDir
-from tUbeNet_classes_torch import VesselPatchDataset
-from model_torch import tUbeNet
+from tUbeNet_classes import VesselPatchDataset
+from model import tUbeNet
 from train import run_epoch
 
 pytestmark = pytest.mark.slow

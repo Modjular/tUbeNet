@@ -5,13 +5,14 @@ into a PyTorch state_dict (.pt), so existing trained models -- including the
 pretrained weights referenced in the README -- can be used with the PyTorch
 tUbeNet without retraining.
 
-Requires both TensorFlow and PyTorch installed (see the parity-test
-environment in the migration plan); only needed once per checkpoint.
+Requires both TensorFlow and PyTorch installed; only needed once per
+checkpoint. The TF side is the archived implementation in legacy_tf/ (see
+legacy_tf/README.md).
 
 Usage:
     python scripts/convert_tf_to_torch_weights.py \
         --tf_weights path/to/model.weights.h5 \
-        --out path/to/model_torch.pt \
+        --out path/to/model.pt \
         --n_classes 2 --input_dims 64
 """
 import argparse
@@ -23,8 +24,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import torch
 
 from convert_weights import load_tf_weights_into_torch_model
-from model import tUbeNet as TFtUbeNet
-from model_torch import tUbeNet as TorchtUbeNet
+from legacy_tf.model import tUbeNet as TFtUbeNet
+from model import tUbeNet as TorchtUbeNet
 
 
 def main(args):

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Converts trained weights from the Keras tUbeNet model (model.py) into the
-PyTorch tUbeNet model (model_torch.py).
+"""Converts trained weights from the archived Keras tUbeNet model
+(legacy_tf/model.py) into the current PyTorch tUbeNet model (model.py).
 
 Also usable as a CLI (see scripts/convert_tf_to_torch_weights.py) so users
 with an existing .h5/.weights.h5 checkpoint (their own fine-tuned model, or
@@ -89,12 +89,12 @@ def load_encoder_only_output(torch_block, tf_layer):
 
 
 def load_tf_weights_into_torch_model(torch_model, tf_model):
-    """Transfers weights from a built Keras tUbeNet model (model.py) into a
-    matching PyTorch tUbeNet model (model_torch.py), block by block, looked
-    up by the explicit layer names assigned in model.py's build_model
+    """Transfers weights from a built Keras tUbeNet model (legacy_tf/model.py)
+    into a matching PyTorch tUbeNet model (model.py), block by block, looked
+    up by the explicit layer names assigned in legacy_tf/model.py's build_model
     (encode1..encode5, ubottleneck, decode1..decode5 or encoder_only_output,
     classifier) rather than positional indexing (`model.layers[i]`), which is
-    what the original model.py's load_encoder() relies on.
+    what legacy_tf/model.py's own load_encoder() relies on.
 
     Both models must have been constructed with matching n_classes,
     input_dims, alpha, and attention settings.

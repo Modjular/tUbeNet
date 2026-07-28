@@ -15,11 +15,10 @@ import argparse
 import torch
 from torch.utils.tensorboard import SummaryWriter
 
-from model_torch import tUbeNet
+from model import tUbeNet
 import tUbeNet_functions as tube
-import tUbeNet_metrics_torch as metrics
-from tUbeNet_classes import DataDir
-from tUbeNet_classes_torch import VesselPatchDataset, log_scalars, log_image_preview, log_filter_grid
+import tUbeNet_metrics as metrics
+from tUbeNet_classes import DataDir, VesselPatchDataset, log_scalars, log_image_preview, log_filter_grid
 
 
 def _load_data_dir(headers_path):
@@ -58,7 +57,7 @@ def run_epoch(model, generator, loss_fn, optimizer, steps, device, n_classes, tr
     loss, (if training) backward + optimizer step, and accumulates the same
     metrics train.py used to request from Keras (accuracy, recall,
     precision, macro dice). `recall`/`precision` here are the tUbeNet_metrics
-    pos_class=1 formulation (see tUbeNet_metrics_torch.py), used as a
+    pos_class=1 formulation (see tUbeNet_metrics.py), used as a
     documented stand-in for Keras's built-in 'recall'/'precision' string
     metrics (which train.py originally passed to model.compile) -- these are
     purely informational logging metrics, not used for the checkpoint

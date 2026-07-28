@@ -11,6 +11,10 @@ save_as_zarr_array), exercising them as a bonus regression check.
 Weights are freshly Keras-initialised then transferred to the PyTorch model
 via convert_weights.py (no trained checkpoint available -- this validates
 architecture/pipeline parity, not learned segmentation quality).
+
+Requires both TensorFlow and PyTorch installed (the TF side is the archived
+implementation in legacy_tf/) -- an on-demand check, not part of the
+routine (TF-free) test suite; see legacy_tf/README.md.
 """
 import pickle
 
@@ -22,8 +26,8 @@ tf = pytest.importorskip("tensorflow")
 torch = pytest.importorskip("torch")
 
 import convert_weights as cw
-import model as tf_model
-import model_torch as torch_model
+from legacy_tf import model as tf_model
+import model as torch_model
 import tUbeNet_functions as tube
 
 pytestmark = [pytest.mark.parity, pytest.mark.slow]

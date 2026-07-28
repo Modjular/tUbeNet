@@ -9,7 +9,7 @@ Created on Wed Sep  3 16:22:26 2025
 #Import libraries
 import os
 import pickle
-from model_torch import tUbeNet
+from model import tUbeNet
 import tUbeNet_functions as tube
 from tUbeNet_classes import DataDir
 import argparse

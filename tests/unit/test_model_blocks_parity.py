@@ -1,24 +1,33 @@
-"""Numerical parity tests: model.py (TensorFlow/Keras U-Net) vs model_torch.py
-(PyTorch port), block by block and for the assembled full model.
+"""Numerical parity tests: model.py (PyTorch) vs a frozen TensorFlow/Keras
+reference for individual model blocks, and vs a *live* TF model
+(legacy_tf/model.py) for the full assembled model.
 
-Weights are always transferred TF -> PyTorch via convert_weights.py (never
-compared with independent random inits), so these tests isolate "does the
-ported architecture compute the same function given the same weights" from
-init/training-dynamics questions. CPU-only for both frameworks (forced via
-tests/conftest.py's fixed_seed fixture) to avoid cuDNN/MKL algorithm-selection
-variance masquerading as a porting bug.
+Individual blocks (AttnBlock, EncodeBlock, DecodeBlock, UBlock,
+EncoderOnlyOutput): compared against cached reference data in
+tests/reference_data/ (generated once via
+scripts/generate_tf_reference_arrays.py -- see
+tests/reference_data/metadata.json for provenance). Routine runs need only
+PyTorch installed.
+
+Full assembled model (4 n_classes/attention combinations): the real
+~58M-parameter architecture's weights are impractical to check into git
+(hundreds of MB to ~1GB depending on configuration -- see
+scripts/generate_tf_reference_arrays.py's docstring), so these remain live
+dual-framework tests importing the archived TF implementation from
+legacy_tf/. Marked `parity`; skipped unless both TensorFlow and PyTorch are
+installed -- run on demand, not as part of the routine suite.
 """
+import os
+
 import numpy as np
 import pytest
 
-tf = pytest.importorskip("tensorflow")
 torch = pytest.importorskip("torch")
 
 import convert_weights as cw
-import model as tf_model
-import model_torch as torch_model
+import model as torch_model
 
-pytestmark = pytest.mark.parity
+REFERENCE_PATH = os.path.join(os.path.dirname(__file__), "..", "reference_data", "reference_data.pt")
 
 BLOCK_RTOL = 1e-4
 BLOCK_ATOL = 1e-5
@@ -26,9 +35,11 @@ FULL_MODEL_RTOL = 1e-3
 FULL_MODEL_ATOL = 1e-4
 
 
-def _rand(shape, seed):
-    rng = np.random.default_rng(seed)
-    return rng.random(shape).astype(np.float32)
+@pytest.fixture(scope="module")
+def ref():
+    if not os.path.isfile(REFERENCE_PATH):
+        pytest.skip(f"Reference data not found at {REFERENCE_PATH}; run scripts/generate_tf_reference_arrays.py")
+    return torch.load(REFERENCE_PATH, weights_only=False)["model_blocks"]
 
 
 def _to_channels_first(arr):
@@ -42,174 +53,127 @@ def _to_channels_last_numpy(t):
 # ---------------------------------------------------------------------------
 # AttnBlock
 # ---------------------------------------------------------------------------
-def test_attn_block_parity_equal_query_key_channels():
-    tf.random.set_seed(0)
-    channels, z, x, y, batch = 8, 4, 4, 4, 2
-
-    tf_layer = tf_model.AttnBlock(channels=channels)
-    query_np = _rand((batch, z, x, y, channels), seed=1)
-    key_np = _rand((batch, z, x, y, channels), seed=2)
-    tf_out = tf_layer(tf.constant(query_np), tf.constant(key_np)).numpy()
-
-    torch_layer = torch_model.AttnBlock(channels=channels, query_channels=channels, key_channels=channels, y_dim=y)
-    cw.load_attn_block(torch_layer, tf_layer)
+def test_attn_block_parity_equal_query_key_channels(ref):
+    case = ref["attn_equal"]
+    torch_layer = torch_model.AttnBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(query_np), _to_channels_first(key_np))
+        torch_out = torch_layer(_to_channels_first(case["query"]), _to_channels_first(case["key"]))
     torch_out = _to_channels_last_numpy(torch_out)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
-
-def test_attn_block_parity_differing_query_key_channels():
+def test_attn_block_parity_differing_query_key_channels(ref):
     # Matches real usage in decode2..decode5, where key (x) has a different
-    # channel count than query (skip) -- see model_torch.py AttnBlock docstring.
-    # Note query_channels must equal `channels` (both here and in the TF
-    # original: attn_map*query requires matching channel counts), only
-    # key_channels is free to differ.
-    tf.random.set_seed(1)
-    channels, query_channels, key_channels, z, x, y, batch = 6, 6, 10, 4, 4, 4, 1
-
-    tf_layer = tf_model.AttnBlock(channels=channels)
-    query_np = _rand((batch, z, x, y, query_channels), seed=3)
-    key_np = _rand((batch, z, x, y, key_channels), seed=4)
-    tf_out = tf_layer(tf.constant(query_np), tf.constant(key_np)).numpy()
-
-    torch_layer = torch_model.AttnBlock(
-        channels=channels, query_channels=query_channels, key_channels=key_channels, y_dim=y
-    )
-    cw.load_attn_block(torch_layer, tf_layer)
+    # channel count than query (skip).
+    case = ref["attn_differing"]
+    torch_layer = torch_model.AttnBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(query_np), _to_channels_first(key_np))
+        torch_out = torch_layer(_to_channels_first(case["query"]), _to_channels_first(case["key"]))
     torch_out = _to_channels_last_numpy(torch_out)
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
 # EncodeBlock
 # ---------------------------------------------------------------------------
-def test_encode_block_parity():
-    tf.random.set_seed(2)
-    in_channels, channels, z, x, y, batch = 4, 8, 8, 8, 8, 2
-
-    tf_layer = tf_model.EncodeBlock(channels=channels, alpha=0.2, dropout=0.0)
-    x_np = _rand((batch, z, x, y, in_channels), seed=5)
-    tf_out = tf_layer(tf.constant(x_np), training=False).numpy()
-
-    torch_layer = torch_model.EncodeBlock(in_channels=in_channels, channels=channels, alpha=0.2, dropout=0.0)
-    cw.load_encode_block(torch_layer, tf_layer)
+def test_encode_block_parity(ref):
+    case = ref["encode"]
+    torch_layer = torch_model.EncodeBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(x_np))
+        torch_out = torch_layer(_to_channels_first(case["input"]))
     torch_out = _to_channels_last_numpy(torch_out)
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
 # UBlock
 # ---------------------------------------------------------------------------
-def test_ublock_parity():
-    tf.random.set_seed(3)
-    in_channels, channels, z, x, y, batch = 8, 16, 4, 4, 4, 2
-
-    tf_layer = tf_model.UBlock(channels=channels, alpha=0.2)
-    x_np = _rand((batch, z, x, y, in_channels), seed=6)
-    tf_out = tf_layer(tf.constant(x_np)).numpy()
-
-    torch_layer = torch_model.UBlock(in_channels=in_channels, channels=channels, alpha=0.2)
-    cw.load_ublock(torch_layer, tf_layer)
+def test_ublock_parity(ref):
+    case = ref["ublock"]
+    torch_layer = torch_model.UBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(x_np))
+        torch_out = torch_layer(_to_channels_first(case["input"]))
     torch_out = _to_channels_last_numpy(torch_out)
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
 # DecodeBlock (concat path, attention=False)
 # ---------------------------------------------------------------------------
-def test_decode_block_parity_concat():
-    tf.random.set_seed(4)
-    skip_channels, x_channels, channels, z, sp, batch = 3, 5, 8, 4, 4, 2
-
-    tf_layer = tf_model.DecodeBlock(channels=channels, alpha=0.2)
-    skip_np = _rand((batch, z, sp, sp, skip_channels), seed=7)
-    x_np = _rand((batch, z, sp, sp, x_channels), seed=8)
-    tf_out = tf_layer(tf.constant(skip_np), tf.constant(x_np), attention=False).numpy()
-
-    torch_layer = torch_model.DecodeBlock(
-        skip_channels=skip_channels, x_channels=x_channels, channels=channels, alpha=0.2, attention=False
-    )
-    cw.load_decode_block(torch_layer, tf_layer)
+def test_decode_block_parity_concat(ref):
+    case = ref["decode_concat"]
+    torch_layer = torch_model.DecodeBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(skip_np), _to_channels_first(x_np))
+        torch_out = torch_layer(_to_channels_first(case["skip"]), _to_channels_first(case["x"]))
     torch_out = _to_channels_last_numpy(torch_out)
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
 # DecodeBlock (attention path) -- extra scrutiny per the migration plan
 # ---------------------------------------------------------------------------
-def test_decode_block_parity_attention():
-    # attention=True requires skip_channels == channels (see model_torch.py assertion)
-    tf.random.set_seed(5)
-    skip_channels = channels = 8
-    x_channels, z, sp, batch = 5, 4, 4, 1
-
-    tf_layer = tf_model.DecodeBlock(channels=channels, alpha=0.2)
-    skip_np = _rand((batch, z, sp, sp, skip_channels), seed=9)
-    x_np = _rand((batch, z, sp, sp, x_channels), seed=10)
-    tf_out = tf_layer(tf.constant(skip_np), tf.constant(x_np), attention=True).numpy()
-
-    torch_layer = torch_model.DecodeBlock(
-        skip_channels=skip_channels, x_channels=x_channels, channels=channels, alpha=0.2,
-        attention=True, y_dim=sp,
-    )
-    cw.load_decode_block(torch_layer, tf_layer)
+def test_decode_block_parity_attention(ref):
+    case = ref["decode_attention"]
+    torch_layer = torch_model.DecodeBlock(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(skip_np), _to_channels_first(x_np))
+        torch_out = torch_layer(_to_channels_first(case["skip"]), _to_channels_first(case["x"]))
     torch_out = _to_channels_last_numpy(torch_out)
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
 # EncoderOnlyOutput
 # ---------------------------------------------------------------------------
-def test_encoder_only_output_parity():
-    tf.random.set_seed(6)
-    in_channels, z, sp, batch = 8, 2, 2, 2
-
-    tf_layer = tf_model.EncoderOnlyOutput(channels=16, alpha=0.2)
-    x_np = _rand((batch, z, sp, sp, in_channels), seed=11)
-    tf_out = tf_layer(tf.constant(x_np)).numpy()
-
-    torch_layer = torch_model.EncoderOnlyOutput(in_channels=in_channels, in_spatial_dims=(z, sp, sp), channels=16, alpha=0.2)
-    cw.load_encoder_only_output(torch_layer, tf_layer)
+def test_encoder_only_output_parity(ref):
+    case = ref["encoder_only_output"]
+    torch_layer = torch_model.EncoderOnlyOutput(**case["config"])
+    torch_layer.load_state_dict(case["state_dict"])
     torch_layer.eval()
     with torch.no_grad():
-        torch_out = torch_layer(_to_channels_first(x_np)).numpy()
-
-    np.testing.assert_allclose(torch_out, tf_out, rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
+        torch_out = torch_layer(_to_channels_first(case["input"])).numpy()
+    np.testing.assert_allclose(torch_out, case["output"], rtol=BLOCK_RTOL, atol=BLOCK_ATOL)
 
 
 # ---------------------------------------------------------------------------
-# Full model
+# Full model -- live dual-framework, on-demand (see module docstring).
+# Marked `parity` and gated on TensorFlow being importable at the individual
+# test level (not module level), so the cached block tests above remain
+# unaffected by TensorFlow's absence -- they should run in a torch-only
+# environment.
 # ---------------------------------------------------------------------------
+def _rand(shape, seed):
+    rng = np.random.default_rng(seed)
+    return rng.random(shape).astype(np.float32)
+
+
+@pytest.fixture
+def tf_model():
+    tf = pytest.importorskip("tensorflow")
+    from legacy_tf import model as tf_model_module
+    return tf, tf_model_module
+
+
+@pytest.mark.parity
 @pytest.mark.parametrize("attention", [False, True])
 @pytest.mark.parametrize("n_classes", [2, 3])
-def test_full_model_forward_parity(attention, n_classes):
+def test_full_model_forward_parity(tf_model, attention, n_classes):
+    tf, tf_model_module = tf_model
     tf.random.set_seed(7)
     input_dims = (32, 32, 32)  # minimum size that survives 5 poolings
 
-    tf_wrapper = tf_model.tUbeNet(n_classes=n_classes, input_dims=input_dims, dropout=0.0, attention=attention)
+    tf_wrapper = tf_model_module.tUbeNet(n_classes=n_classes, input_dims=input_dims, dropout=0.0, attention=attention)
     built_tf_model = tf_wrapper.build_model(encoder_only=False)
 
     x_np = _rand((1, *input_dims, 1), seed=12)
@@ -238,12 +202,14 @@ def test_full_model_forward_parity(attention, n_classes):
     np.testing.assert_allclose(torch_out.sum(axis=-1), 1.0, rtol=1e-4)
 
 
-def test_full_model_encoder_only_forward_parity():
+@pytest.mark.parity
+def test_full_model_encoder_only_forward_parity(tf_model):
+    tf, tf_model_module = tf_model
     tf.random.set_seed(8)
     input_dims = (32, 32, 32)
     n_classes = 2
 
-    tf_wrapper = tf_model.tUbeNet(n_classes=n_classes, input_dims=input_dims, dropout=0.0)
+    tf_wrapper = tf_model_module.tUbeNet(n_classes=n_classes, input_dims=input_dims, dropout=0.0)
     built_tf_model = tf_wrapper.build_model(encoder_only=True)
 
     x_np = _rand((1, *input_dims, 1), seed=13)

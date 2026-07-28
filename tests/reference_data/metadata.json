@@ -1,0 +1,7 @@
+{
+  "tensorflow_version": "2.21.0",
+  "torch_version": "2.13.0",
+  "numpy_version": "2.4.6",
+  "git_commit": "f5a64a2e4d7e1cb9db975f4b63d70357139e08f3",
+  "seed_note": "see per-scenario tf.random.set_seed()/np.random.default_rng() calls in this script"
+}
