@@ -6,193 +6,212 @@ Created on Wed Sep  3 16:21:26 2025
 @author: natalie
 """
 
-#Import libraries
+# Import libraries
 import os
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '1' #Suppress info logs from tf 
 import pickle
 import datetime
 import argparse
-from model import tUbeNet
+
+import torch
+from torch.utils.tensorboard import SummaryWriter
+
+from model_torch import tUbeNet
 import tUbeNet_functions as tube
-from tUbeNet_classes import DataDir, DataGenerator, ImageDisplayCallback, MetricDisplayCallback, FilterDisplayCallback
-from tensorflow.keras.callbacks import ModelCheckpoint, TensorBoard
-from tUbeNet_metrics import MacroDice
+import tUbeNet_metrics_torch as metrics
+from tUbeNet_classes import DataDir
+from tUbeNet_classes_torch import VesselPatchDataset, log_scalars, log_image_preview, log_filter_grid
 
-def main(args):
-    """Set parameters and file paths:"""
-    # Model paramters
-    volume_dims = args.volume_dims    	         
-    n_epochs = args.n_epochs			      
-    steps_per_epoch = args.steps_per_epoch
-    batch_size = args.batch_size
-    dataset_weighting = args.dataset_weighting
-    loss = args.loss
-    lr0 = args.lr0
-    class_weights = args.class_weights
-    n_classes = args.n_classes #TO DO expand to handel multi-class case
-    
-    # Training and prediction options
-    fine_tune = args.fine_tune  
-    binary_output = args.binary_output
-    augment = args.no_augment
-    attention = args.attention
-    
-    """ Paths and filenames """
-    # Training data
-    data_headers = args.data_headers
-    
-    # Validation data
-    val_headers = args.val_headers
-    
-    # Model
-    model_path = args.model_path
-    model_weights_file =  args.model_weights_file 
 
-    # Image output
-    output_path = args.output_path
-    
-    #----------------------------------------------------------------------------------------------------------------------------------------------
-    """ Create Data Directory"""
-    # Load data headers into a list
-    header_filenames=[f for f in os.listdir(data_headers) if os.path.isfile(os.path.join(data_headers, f))]
+def _load_data_dir(headers_path):
+    """Loads pickled DataHeader files from `headers_path` into a DataDir."""
+    header_filenames = [f for f in os.listdir(headers_path) if os.path.isfile(os.path.join(headers_path, f))]
     headers = []
     try:
-        for file in header_filenames: #Iterate through header files
-            file=os.path.join(data_headers,file)
+        for file in header_filenames:  # Iterate through header files
+            file = os.path.join(headers_path, file)
             with open(file, "rb") as f:
-                data_header = pickle.load(f) # Unpickle DataHeader object
-            headers.append(data_header) # Add to list of headers
-    except FileNotFoundError: print("Unable to load data header files from {data_headers}") 
-    
-    # Create empty data directory    
-    data_dir = DataDir([], image_dims=[], 
-                       image_filenames=[], 
-                       label_filenames=[], 
-                       data_type=[], exclude_region=[])
-    
-    # Fill directory from headers
+                data_header = pickle.load(f)  # Unpickle DataHeader object
+            headers.append(data_header)  # Add to list of headers
+    except FileNotFoundError:
+        print(f"Unable to load data header files from {headers_path}")
+
+    data_dir = DataDir([], image_dims=[], image_filenames=[], label_filenames=[], data_type=[], exclude_region=[])
     for header in headers:
         data_dir.list_IDs.append(header.ID)
         data_dir.image_dims.append(header.image_dims)
         data_dir.image_filenames.append(header.image_filename)
         data_dir.label_filenames.append(header.label_filename)
         data_dir.data_type.append('float32')
-        data_dir.exclude_region.append((None,None,None)) #region to be left out of training for use as validation data (under development)
+        data_dir.exclude_region.append((None, None, None))  # region to be left out of training for use as validation data (under development)
+    return data_dir
+
+
+def compute_accuracy(y_true, y_pred, axis=1):
+    """Categorical accuracy: fraction of voxels where argmax(y_true)==argmax(y_pred)."""
+    return (torch.argmax(y_true, dim=axis) == torch.argmax(y_pred, dim=axis)).to(torch.float32).mean()
+
+
+def run_epoch(model, generator, loss_fn, optimizer, steps, device, n_classes, train):
+    """Runs `steps` batches through `model`, optionally updating weights.
+
+    Replaces Keras's model.fit()/model.evaluate() for one epoch: forward,
+    loss, (if training) backward + optimizer step, and accumulates the same
+    metrics train.py used to request from Keras (accuracy, recall,
+    precision, macro dice). `recall`/`precision` here are the tUbeNet_metrics
+    pos_class=1 formulation (see tUbeNet_metrics_torch.py), used as a
+    documented stand-in for Keras's built-in 'recall'/'precision' string
+    metrics (which train.py originally passed to model.compile) -- these are
+    purely informational logging metrics, not used for the checkpoint
+    decision, so exact replication of Keras's built-in Metric semantics
+    isn't required.
+    """
+    model.train(train)
+    totals = {"loss": 0.0, "accuracy": 0.0, "recall": 0.0, "precision": 0.0}
+    dice_metric = metrics.MacroDice(n_classes=n_classes)
+
+    for step in range(steps):
+        X, y = generator[step % len(generator)]
+        X, y = X.to(device), y.to(device)
+
+        with torch.set_grad_enabled(train):
+            pred = model(X)
+            loss = loss_fn(y, pred).mean()
+            if train:
+                optimizer.zero_grad()
+                loss.backward()
+                optimizer.step()
+
+        totals["loss"] += loss.item()
+        totals["accuracy"] += compute_accuracy(y, pred).item()
+        totals["recall"] += metrics.recall(y, pred, pos_class=1).item()
+        totals["precision"] += metrics.precision(y, pred, pos_class=1).item()
+        dice_metric.update(y.detach(), pred.detach())
+
+    logs = {k: v / steps for k, v in totals.items()}
+    logs["macro_dice"] = dice_metric.compute().item()
+    return logs
+
+
+def main(args):
+    """Set parameters and file paths:"""
+    # Model paramters
+    volume_dims = args.volume_dims
+    n_epochs = args.n_epochs
+    steps_per_epoch = args.steps_per_epoch
+    batch_size = args.batch_size
+    dataset_weighting = args.dataset_weighting
+    loss = args.loss
+    lr0 = args.lr0
+    class_weights = args.class_weights
+    n_classes = args.n_classes  # TO DO expand to handel multi-class case
+
+    # Training and prediction options
+    fine_tune = args.fine_tune
+    binary_output = args.binary_output
+    augment = args.no_augment
+    attention = args.attention
+
+    """ Paths and filenames """
+    # Training data
+    data_headers = args.data_headers
+
+    # Validation data
+    val_headers = args.val_headers
+
+    # Model
+    model_path = args.model_path
+    model_weights_file = args.model_weights_file
+
+    # Image output
+    output_path = args.output_path
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+    # ----------------------------------------------------------------------------------------------------------------------------------------------
+    """ Create Data Directory"""
+    data_dir = _load_data_dir(data_headers)
 
     """ Create Data Generator """
-    params = {'batch_size': batch_size,
-              'volume_dims': volume_dims, 
-              'n_classes': n_classes,
-              'dataset_weighting': dataset_weighting,
-              'augment':augment,
-    	       'shuffle': False}
-    
-    data_generator=DataGenerator(data_dir, **params)
-    
+    generator = VesselPatchDataset(
+        data_dir, batch_size=batch_size, volume_dims=volume_dims, n_classes=n_classes,
+        dataset_weighting=dataset_weighting, augment=augment, shuffle=False,
+    )
+
     """ Load or Build Model """
-    tubenet = tUbeNet(n_classes=n_classes, input_dims=volume_dims, attention=attention)
-    
+    model = tUbeNet(n_classes=n_classes, input_dims=volume_dims, attention=attention).to(device)
+
     if model_weights_file is not None:
-        # Load exisiting model with or without fine tuning adjustment (fine tuning -> classifier replaced and first 2 blocks frozen)
+        # Load exisiting model with or without fine tuning adjustment (fine tuning -> classifier replaced and first 6 layers frozen)
         if not os.path.isfile(model_weights_file):
             if os.path.isfile(os.path.join(model_path, model_weights_file)):
-                model_weights_file=os.path.join(model_path, model_weights_file)
+                model_weights_file = os.path.join(model_path, model_weights_file)
             else:
                 raise FileNotFoundError("Could not locate model weights file at {}".format(model_weights_file))
-                
-        model = tubenet.load_weights(filename=os.path.join(model_path,model_weights_file), 
-                                     loss=loss, 
-                                     class_weights=class_weights, 
-                                     learning_rate=lr0, 
-                                     metrics=['accuracy', 'recall', 'precision', MacroDice(n_classes)],
-                                     freeze_layers=6, fine_tune=fine_tune)
-    
-    else:
-        model = tubenet.create(learning_rate=lr0, 
-                               loss=loss, 
-                               class_weights=class_weights, 
-                               metrics=['accuracy', 'recall', 'precision', MacroDice(n_classes)])
-    
-    
+
+        model.load_weights(filename=model_weights_file, freeze_layers=6, fine_tune=fine_tune)
+        model.to(device)
+
+    loss_fn = model.select_loss(loss, class_weights)
+    optimizer = torch.optim.Adam(model.parameters(), lr=lr0)
+
     """ Train and save model """
-    
+
     # Create folder for log files
     date = datetime.datetime.now()
-    filepath = os.path.join(model_path,"{}_model_checkpoint.weights.h5".format(date.strftime("%d%m%y")))
-    log_dir = os.path.join(model_path,'logs')
+    checkpoint_path = os.path.join(model_path, "{}_model_checkpoint.pt".format(date.strftime("%d%m%y")))
+    log_dir = os.path.join(model_path, 'logs')
     if not os.path.exists(log_dir):
         os.makedirs(log_dir)
-        
-    # Define callbacks
-    if val_headers is not None:
-        monitored_metric='val_loss'
-    else:
-        monitored_metric='loss'
-    checkpoint = ModelCheckpoint(filepath, monitor=monitored_metric, verbose=1, save_weights_only=True, save_best_only=True, mode='max')
-    tbCallback = TensorBoard(log_dir=log_dir, histogram_freq=1, write_graph=False, write_images=True)
-    imageCallback = ImageDisplayCallback(data_generator,log_dir=os.path.join(log_dir,'images')) 
-    filterCallback = FilterDisplayCallback(log_dir=os.path.join(log_dir,'filters')) #experimental
-    metricCallback = MetricDisplayCallback(log_dir=log_dir)
-        
+    writer = SummaryWriter(log_dir=log_dir)
+
     # Create directory of validation data
+    val_generator = None
+    val_dir = None
     if val_headers is not None:
-        # Import data header
-        header_filenames=[f for f in os.listdir(val_headers) if os.path.isfile(os.path.join(val_headers, f))]
-        headers = []
-        try:
-            for file in header_filenames: #Iterate through header files
-                file=os.path.join(val_headers,file)
-                with open(file, "rb") as f:
-                    val_header = pickle.load(f) # Unpickle DataHeader object
-                headers.append(val_header) # Add to list of headers
-        except FileNotFoundError: print("Unable to load data header files from {val_headers}") 
-            
-        # Create empty data directory    
-        val_dir = DataDir([], image_dims=[], 
-                           image_filenames=[], 
-                           label_filenames=[], 
-                           data_type=[], exclude_region=[])
-        
-        # Fill directory from headers
-        for header in headers:
-            val_dir.list_IDs.append(header.ID)
-            val_dir.image_dims.append(header.image_dims)
-            val_dir.image_filenames.append(header.image_filename)
-            val_dir.label_filenames.append(header.label_filename)
-            val_dir.data_type.append('float32')
-            val_dir.exclude_region.append((None,None,None))
-       
-    
-        vparams = {'batch_size': batch_size,
-          'volume_dims': volume_dims, 
-          'n_classes': n_classes,
-          'dataset_weighting': None,
-          'augment': False,
-    	       'shuffle': False}
-        
-        val_generator=DataGenerator(val_dir, **vparams)
-        
-        # TRAIN with validation
-        history=model.fit(data_generator, validation_data=val_generator,
-                          validation_steps=5, epochs=n_epochs, steps_per_epoch=steps_per_epoch,
-                          callbacks=[checkpoint, tbCallback, imageCallback, filterCallback, metricCallback])
-    
-    else:
-        # TRAIN without validation
-        history=model.fit(data_generator, epochs=n_epochs, 
-                          steps_per_epoch=steps_per_epoch,
-                          callbacks=[checkpoint, tbCallback, imageCallback, filterCallback, metricCallback])
-       
+        val_dir = _load_data_dir(val_headers)
+        val_generator = VesselPatchDataset(
+            val_dir, batch_size=batch_size, volume_dims=volume_dims, n_classes=n_classes,
+            dataset_weighting=None, augment=False, shuffle=False,
+        )
+
+    monitored_metric = 'val_loss' if val_generator is not None else 'loss'
+    # Lower loss is better -- Keras's original ModelCheckpoint(..., mode='max') was
+    # backwards for a loss metric (it would keep the checkpoint with the *highest*
+    # loss); fixed here rather than replicated, since that's a bug, not intended
+    # behaviour worth preserving.
+    best_metric = float('inf')
+
+    for epoch in range(n_epochs):
+        logs = run_epoch(model, generator, loss_fn, optimizer, steps_per_epoch, device, n_classes, train=True)
+
+        if val_generator is not None:
+            val_logs = run_epoch(model, val_generator, loss_fn, optimizer, 5, device, n_classes, train=False)
+            for k, v in val_logs.items():
+                logs[f"val_{k}"] = v
+
+        print(f"Epoch {epoch + 1}/{n_epochs}: " + ", ".join(f"{k}={v:.4f}" for k, v in logs.items()))
+
+        log_scalars(writer, logs, epoch)
+        log_image_preview(writer, model, generator, epoch)
+        log_filter_grid(writer, model, epoch)
+
+        current_metric = logs.get(monitored_metric)
+        if current_metric is not None and current_metric < best_metric:
+            best_metric = current_metric
+            model.save_weights(checkpoint_path)
+            print(f"Checkpoint saved (best {monitored_metric}={best_metric:.4f}) to {checkpoint_path}")
+
     # SAVE MODEL
-    model.save_weights(os.path.join(model_path,"{}_trained_model.weights.h5".format(date.strftime("%d%m%y"))))
-    
+    model.save_weights(os.path.join(model_path, "{}_trained_model.pt".format(date.strftime("%d%m%y"))))
+
     """ Plot ROC """
     # Evaluate model on validation data
     if val_headers is not None:
-        validation_metrics = tube.roc_analysis(model, val_dir, 
-                                          volume_dims=volume_dims,
-                                          n_classes=n_classes, 
-                                          output_path=output_path) 
+        model.eval()
+        validation_metrics = tube.roc_analysis(
+            model, val_dir, volume_dims=volume_dims, n_classes=n_classes, output_path=output_path
+        )
+
 
 def parse_dims(values):
     """Parse volume dimensions: allow either one int (isotropic) or three ints (anisotropic)."""
@@ -204,7 +223,8 @@ def parse_dims(values):
         raise argparse.ArgumentTypeError(
             "volume_dims must be either a single value (e.g. --volume_dims 64) "
             "or three values (e.g. --volume_dims 64 64 32).")
-        
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="Train TubeNet model.")
 

@@ -15,6 +15,7 @@ model.py's `build_model`, so convert_weights.py can pair them up by name
 rather than by construction-order position.
 """
 import math
+import os
 from functools import partial
 
 import torch
@@ -313,6 +314,77 @@ class tUbeNet(nn.Module):
         if was_training:
             self.train()
         return y
+
+    def save_weights(self, filename):
+        """Mirrors model.py's model.save_weights(...) (a Keras Model method);
+        here just a thin wrapper over torch.save(state_dict())."""
+        torch.save(self.state_dict(), filename)
+
+    def load_weights(self, filename=None, freeze_layers=0, fine_tune=False, map_location="cpu"):
+        """Loads a PyTorch tUbeNet checkpoint (.pt, from save_weights) into
+        this model in place.
+
+        Mirrors model.py's tUbeNet.load_weights fine-tuning behaviour
+        (replace the classifier for a new n_classes, freeze shallow layers)
+        but implemented idiomatically for PyTorch rather than replicating
+        Keras's dynamic layer-graph surgery: incompatible-shaped tensors
+        (e.g. the classifier, when n_classes has changed) are simply skipped
+        via load_state_dict(..., strict=False) and left at their freshly
+        constructed (he_uniform) initialisation, and "freezing" sets
+        requires_grad=False on a top-level submodule's parameters directly.
+
+        `freeze_layers` counts top-level submodules in construction order
+        (encode1, encode2, ..., ubottleneck, decode1, ...) -- an analogue of,
+        not a literal match for, Keras's flat per-layer count.
+        """
+        if filename is None:
+            raise ValueError("Model weights filename must be provided")
+        if not os.path.isfile(filename):
+            raise ValueError(f"Could not locate model weights file at {filename}")
+        state_dict = torch.load(filename, map_location=map_location)
+
+        if fine_tune:
+            own_state = self.state_dict()
+            compatible = {k: v for k, v in state_dict.items() if k in own_state and own_state[k].shape == v.shape}
+            skipped = sorted(set(state_dict.keys()) - set(compatible.keys()))
+            self.load_state_dict(compatible, strict=False)
+            if skipped:
+                print(f"Fine-tuning: {len(skipped)} checkpoint tensor(s) skipped due to shape mismatch "
+                      f"(e.g. classifier resized for a new n_classes): {skipped}")
+
+            for name, module in list(self.named_children())[:freeze_layers]:
+                for p in module.parameters():
+                    p.requires_grad = False
+                print(f"Froze layer: {name}")
+        else:
+            self.load_state_dict(state_dict)
+
+        self.eval()
+        return self
+
+    def load_encoder(self, filename=None, map_location="cpu"):
+        """Loads an encoder-only checkpoint (from a model built with
+        encoder_only=True) into this (full segmentation) model's matching
+        encode1..encode5/ubottleneck submodules, leaving decode*/classifier
+        at their freshly constructed initialisation.
+
+        Mirrors model.py's tUbeNet.load_encoder, but since the encoder-only
+        and full models share identical submodule names/shapes for
+        encode1..encode5/ubottleneck, load_state_dict(..., strict=False)
+        transfers exactly those tensors directly -- no manual per-layer copy
+        loop (as the Keras version needs, since it must positionally index
+        model.layers) is required.
+        """
+        if filename is None:
+            raise ValueError("model weights filename must be provided")
+        if not os.path.isfile(filename):
+            raise ValueError(f"Could not locate encoder weights file at {filename}")
+        encoder_state = torch.load(filename, map_location=map_location)
+        own_state = self.state_dict()
+        compatible = {k: v for k, v in encoder_state.items() if k in own_state and own_state[k].shape == v.shape}
+        self.load_state_dict(compatible, strict=False)
+        print(f"Loaded {len(compatible)} encoder parameter tensor(s) from {filename}")
+        return self
 
     def select_loss(self, loss_name, class_weights=None):
         """select loss from custom losses -- mirrors model.py's tUbeNet.selectLoss"""

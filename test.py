@@ -8,9 +8,8 @@ Created on Fri Sep  5 09:56:27 2025
 
 #Import libraries
 import os
-os.environ['TF_CPP_MIN_LOG_LEVEL'] = '1' #Suppress info logs from tf 
 import pickle
-from model import tUbeNet
+from model_torch import tUbeNet
 import tUbeNet_functions as tube
 from tUbeNet_classes import DataDir
 import argparse
@@ -59,10 +58,9 @@ def main(args):
     
     
     """ Load Model """
-    tubenet = tUbeNet(n_classes=n_classes, input_dims=volume_dims, attention=attention)
-    
-    # Load exisiting model 
-    model = tubenet.load_weights(filename=model_path, loss='DICE BCE')
+    # Initialise model and load weights
+    model = tUbeNet(n_classes=n_classes, input_dims=volume_dims, attention=attention)
+    model.load_weights(filename=model_path)
     
     """ Plot ROC """
     # Evaluate model on data

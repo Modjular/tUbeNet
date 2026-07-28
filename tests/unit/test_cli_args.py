@@ -2,15 +2,14 @@
 preprocessing.py). These guard the documented CLI surface staying stable across the
 TF -> PyTorch migration -- README-documented commands should keep working unchanged.
 
-train.py/predict.py/test.py import `model.py`, which currently (pre-cutover) requires
-TensorFlow to be installed; these tests are skipped if it isn't available. After the
-model.py cutover to PyTorch (milestone 6) this import chain will require torch instead.
+train.py/predict.py/test.py import `model_torch.py`, which requires PyTorch to be
+installed; these tests are skipped if it isn't available.
 """
 import argparse
 
 import pytest
 
-pytest.importorskip("tensorflow")
+pytest.importorskip("torch")
 
 import preprocessing
 import predict as predict_cli
