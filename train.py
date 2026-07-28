@@ -205,7 +205,7 @@ def parse_dims(values):
             "volume_dims must be either a single value (e.g. --volume_dims 64) "
             "or three values (e.g. --volume_dims 64 64 32).")
         
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(description="Train TubeNet model.")
 
     # Data paths
@@ -251,7 +251,11 @@ if __name__ == "__main__":
                         help="Enable fine-tuning by freezing shallow layers.")
     parser.add_argument("--binary_output", action="store_true",
                         help="Save predictions as binary image instead of softmax.")
+    return parser
 
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     args.volume_dims = parse_dims(args.volume_dims)
     main(args)

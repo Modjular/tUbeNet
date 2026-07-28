@@ -1,0 +1,7 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+    "slow: test is slow to run, not part of the default fast suite",
+    "parity: requires both TensorFlow and PyTorch installed side by side, compares outputs directly",
+]

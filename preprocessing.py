@@ -111,7 +111,7 @@ def parse_chunks(values):
             "Chunks must be either a single value (e.g. --chunks 64) "
             "or three values (e.g. --chunks 64 64 32).")
         
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(description="Preprocess image and label datasets for TubeNet.")
     parser.add_argument("--image_directory", type=str, required=True,
                         help="Path to image file or directory")
@@ -127,9 +127,12 @@ if __name__ == "__main__":
                         help="Fraction of data to use for validation (0-1)")
     parser.add_argument("--crop", action='store_true',
                         help="Enable cropping if there are large background sections with no vessels")
-                               
+    return parser
 
-    args = parser.parse_args() 
+
+if __name__ == "__main__":
+    parser = build_parser()
+    args = parser.parse_args()
     args.chunks = parse_chunks(args.chunks) #create tuple of values for chunk dimensions
-    
+
     main(args)

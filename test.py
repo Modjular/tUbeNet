@@ -84,7 +84,7 @@ def parse_dims(values):
             "volume_dims must be either a single value (e.g. --volume_dims 64) "
             "or three values (e.g. --volume_dims 64 64 32).")
     
-if __name__ == "__main__":
+def build_parser():
     parser = argparse.ArgumentParser(description="Evaluate TubeNet model on paired data.")
 
     parser.add_argument("--data_headers", type=str, required=True,
@@ -107,7 +107,11 @@ if __name__ == "__main__":
                         help="Use this flag if loading a tubenet model built with attention blocks") 
     parser.add_argument("--n_classes", type=int, default=2,
                         help="Number of classes to predict. Ensure this is the same for all data included in testing.")
+    return parser
 
+
+if __name__ == "__main__":
+    parser = build_parser()
     args = parser.parse_args()
     args.volume_dims = parse_dims(args.volume_dims)
     if args.overlap: args.overlap = parse_dims(args.overlap) #Parse if not None

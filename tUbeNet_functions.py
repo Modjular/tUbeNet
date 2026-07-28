@@ -17,26 +17,44 @@ from tqdm import tqdm
 from scipy.signal.windows import general_hamming
 import tifffile as tiff
 
-# import tensor flow
-import tensorflow as tf
-
-# set backend and dim ordering
-K=tf.keras.backend
-K.set_image_data_format('channels_last')
-
-# set memory limit on gpu
-physical_devices = tf.config.list_physical_devices('GPU')
-try:
-  for gpu in physical_devices:
-      tf.config.experimental.set_memory_growth(gpu, True)
-except:
-  pass
-tf.config.optimizer.set_experimental_options({
-    "remapping": False
-})
-
 #---------------------------INFERENCE------------------------------------------------------------------------------------------------------------------------
-				
+
+def auto_pad(img, volume_dims, stride):
+    """Pad a (dask/numpy) array with reflect padding so that:
+      - it can be fully covered by whole strides of `volume_dims` given `stride`
+      - the padding on each side is at least half of `volume_dims` (avoids boundary artefacts)
+    Inputs:
+    img = array to pad (dask or numpy), ndim must match len(volume_dims)/len(stride)
+    volume_dims = sliding window size per axis
+    stride = stride per axis (volume_dims - overlap)
+    Outputs:
+    padded = padded array (same array type as img)
+    pad_widths = list of (before, after) tuples per axis, as used
+    """
+    img_shape = np.array(img.shape)
+    volume_dims = np.array(volume_dims)
+
+    pad_widths = []
+    new_shape = []
+
+    for shape_i, dim_i, stride_i in zip(img_shape, volume_dims, stride):
+        # Number of strides needed to cover full image volume
+        target_size = int(np.ceil((shape_i-dim_i)/stride_i)*stride_i+dim_i)
+
+        total_pad = target_size-shape_i
+
+        # Pad must be at least half volume_dims to avoid boundary artefact
+        half = dim_i//2
+        before = max(half, total_pad//2) # pad on either side of image
+        after = max(total_pad-before, half)
+
+        pad_widths.append((before, after)) # (Before, After) in each dimension
+        new_shape.append(shape_i + before + after)
+
+    padded = da.pad(img, pad_widths, mode='reflect')
+    #print(f"Padded from {img.shape} to {tuple(new_shape)}") #Debugging
+    return padded, pad_widths
+
 def predict_segmentation_dask(
     model,
     image_path,                 # e.g. "/path/dataset.zarr/image"
@@ -67,32 +85,7 @@ def predict_segmentation_dask(
     # Check for sensible overlap dimensions
     if any(stride<0):
         raise ValueError("overlap must be less than volume_dims on each axis")
-        
-    def auto_pad(img, volume_dims, stride):
-        img_shape = np.array(img.shape)
-        volume_dims = np.array(volume_dims)
-        
-        pad_widths = []
-        new_shape = []
-        
-        for shape_i, dim_i, stride_i in zip(img_shape, volume_dims, stride):
-            # Number of strides needed to cover full image volume
-            target_size = int(np.ceil((shape_i-dim_i)/stride_i)*stride_i+dim_i)
 
-            total_pad = target_size-shape_i
-            
-            # Pad must be at least half volume_dims to avoid boundary artefact
-            half = dim_i//2
-            before = max(half, total_pad//2) # pad on either side of image
-            after = max(total_pad-before, half)
-            
-            pad_widths.append((before, after)) # (Before, After) in each dimension
-            new_shape.append(shape_i + before + after)
-        
-        padded = da.pad(img, pad_widths, mode='reflect')
-        #print(f"Padded from {img.shape} to {tuple(new_shape)}") #Debugging
-        return padded, pad_widths
-       
     # Pad image to avoid boundary effects and allow patches to cover whole image
     img, pad_widths = auto_pad(img, volume_dims, stride)
 
