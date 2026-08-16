@@ -38,174 +38,38 @@ pip install -r requirements.txt
 
 ## How to use
 
-### Workflow
+**Note:** this repository is being migrated to an inference-only tool. Training, fine-tuning and the Zarr-based data pipeline have been removed; `run_predict.py` is a single self-contained script that loads a trained model and segments a tiff volume. Small volumes of OCT-A imaging data (OCTA-Data.tif) and paired manual labels (OCTA-Labels.tif) are provided for quick testing.
 
-tUbeNet is organized into four callable scripts:
+### Predicting on unlabelled data
 
-* preprocessing.py → Prepares raw data into model-ready Zarr format.
-* train.py → Train a new model or fine-tune the pretrained one.
-* test.py → Evaluate a trained model on labeled data (with ROC analysis).
-* predict.py → Run inference on unlabeled data and save segmentations.
-
-Small volumes of OCT-A imaging data (OCTA-Data.tif) and paired manual labels (OCTA-Labels.tif) are provided to enable quick testing of the model to confirm successful installation.
-
-### Preparing data
-This step converts raw image volumes (.tif/.nii) (and optional binary labels) into Zarr format with header files that can be read by the train/test/predict scripts. You can run this script on an individual image or a folder of images.
-
-The zarr format allows individual chunks of an image to be read from the disk, making processing training and inference much more memory efficient. You can set the chunck size yourself (as below) or use the default size of 64 x 64 x 64 pixels. This script can also optionally crop your images based on the labels provided - creating a subvolume that contains all the labelled vessels while trimming image regions devoid of vessels. Finally, using 'val_fraction' you can optionally chose a proportion of each image volume to reserve for validation. 
-
-With labels (and optional validation data split, cropping):
-```
-python preprocessing.py \
-    --image_directory '\path\to\images' \
-    --label_directory '\path\to\labels' \
-    --output_path 'path\to\processed' \
-    --chunks 64 \ 
-    --val_fraction 0.2 \ 
-    --crop 
-```
-
-Without labels (prediction only):
-```
-python preprocessing.py \
-    --image_directory '\path\to\images' \
-    --output_path 'path\to\processed' \
-    --chunks 64
-```
-
-Key arguments:
-
-```--image_directory``` → Path to raw images (file or folder).
-
-```--label_directory``` → Path to labels (optional).
-
-```--output_path``` → Where processed Zarr + header files are saved.
-
-```--chunks``` → Patch size for saving (default: 64 64 64).
-
-```--val_fraction``` → Split fraction for validation (0–1).
-
-```--crop``` → Crop background regions without vessels.
-
-### Training and Fine-tuning
-Run train.py to train from scratch or fine-tune a pretrained model. Training can be run with out without validation data. During training, batches of image subvolumes (64x64x64 pixels) with be generated - the steps_per_epoch argument sets the number of batches generated per training epoch. By providing pre-trained model weights and using the '--fine_tuning' flag, you can fine tune our existing model to your own data. Updated model weights will be saved to the model path provided. Predicted labels and evaluation metrics for the validation data (Receiver Operating Characteristic Curve and Precision Recall Curve - only if validation data was provided) will be saved to the provided output path. 
-
-Train from scratch:
-```
-python train.py \
-    --data_headers 'path\to\train\headers' \
-    --val_headers 'path\to\test\headers' \
-    --model_path 'path\to\model_output' \
-    --output_path 'path\to\prediction' \
-    --n_epochs 100 \
-    --steps_per_epoch 200 \
-    --batch_size 6 \
-    --loss "DICE BCE" \
-    --lr0 0.0005 
-```
-
-Fine-tune a pretrained model:
-```
-python train.py \
-    --data_headers 'path\to\train\headers' \
-    --val_headers 'path\to\test\headers' \
-    --model_path 'path\to\model_output' \
-    --model_weights_file 'path\pretrained_model.weights.h5' \
-    --output_path 'path\to\prediction' \
-    --n_epochs 50 \
-    --steps_per_epoch 200 \
-    --fine_tune 
-```
-
-Key arguments:
-
-```--data_headers``` → Folder containing headers for training data (generated from preprocessing).
-
-```--val_headers``` → Folder containing headers for validation data (optional).
-
-```--model_path``` → Where models and logs are saved.
-
-```--model_weights_file``` → Pretrained model weights (optional).
-
-```--n_epochs```, ```--steps_per_epoch```, ```--batch_size``` → Epochs, batches per epoch and batch size respectively.
-
-```--loss``` → Loss function - chose from "DICE BCE" (recommended), "focal", "WCCE" (Weighted Categorical CrossEntropy). See the tubenet preprint for details on loss functions.
-
-```--lr0``` → Initial learning rate.
-
-```--class_weights``` → Weights of background to vessels - only relevant when using Weighted Categorical CrossEntropy loss (WCCE).
-
-```--fine_tune``` → Enables fine-tuning by frezzing the first 2 encoding blocks and replacing the classifier layer.
-
-```--volume_dims``` → Input patch size (default: 64 64 64).
-
-```--attention``` → Enable attention blocks in place of skips (experimental).
-
-#### Monitoring training
-Training logs can be viewed in TensorBoard using ```tensorboard --logdir path\to\model_output\logs```.
-
-### Testing
-
-Use test.py to evaluate a trained model on labeled test data. This will generate ROC and Precision Recall Curve graphs, as well as labelled images in tiff and Zarr format.
+`run_predict.py` loads a tiff volume into memory, runs the model over overlapping patches (blended with a Hann window to avoid seams), and writes the predicted labels back out as a tiff.
 
 ```
-python test.py \
-    --data_headers 'path\to\data\headers' \
-    --model_path 'path\pretrained_model.weights.h5' \
-    --output_path 'path\to\prediction' \
-    --volume_dims 64 \
-    --overlap 32 \
-    --binary_output
-```
-
-Key arguments:
-
-```--data_headers``` → Folder containing headers for test data (generated from preprocessing).
-
-```--model_weights_file``` → Trained model weights
-
-```--output_path``` → Folder where predictions and evaluation outputs will be saved
-
-```--volume_dims``` → The size of image chunks passed to the model for inference (default: 64 64 64) Note: this sould match the chunk size passed to the model during training
-
-```--overlap``` → Labels are predicted on overlapping image chunks and averaged (to avoid boundary artefacts). The overlap should be approximately half of the chunk volume, but can be reduced (to speed up inference time) or increased as desired.
-
-```--binary_output``` → Use this flag to save label predictions as binary images. Otherwise, the softmax output from the final model layer with be saved.
-
-### Predicting on Unlabelled Data
-
-Use predict.py for running inference (label predicition) on new data without labels. Predicted labels will be saved in zarr format, and optionally as 3D tiff images. Use the --binary_output flag to save label predictions as binary images. Otherwise, the softmax output from the final model layer with be saved (values between 0 and 1, with values closer to 1 implying higher likelyhood of the pixel belonging to a vessel). The softmax output is often be useful for identifying areas of the image that the model is struggling to classify, and allows you to set your own threshold for classifying vessles.
-
-```
-python predict.py \
-    --data_headers 'path\to\data\headers' \
-    --model_path 'path\pretrained_model.weights.h5' \
-    --output_path 'path\to\prediction' \
-    --tiff_path 'path\to\tiff_outputs' \
+python run_predict.py \
+    --image_path 'data/OCTA-Data.tif' \
+    --model_weights 'path/to/pretrained_model.weights.h5' \
+    --output_path 'path/to/segmentation.tif' \
     --volume_dims 64 64 64 \
-    --overlap 32 32 32 \
-    --binary_output \
-    --preview
+    --overlap 32 32 32
 ```
 
 Key arguments:
 
-```--data_headers``` → Folder containing headers for data (generated from preprocessing).
+```--image_path``` → Path to the input tiff volume.
 
-```--model_weights_file``` → Trained model weights
+```--model_weights``` → Path to trained model weights.
 
-```--output_path``` → Folder where predictions will be saved in zarr format
+```--output_path``` → Path to write the predicted labels (tiff).
 
-```--tiff_path``` → Folder where predictions will be saved as 3D tiff images (optional)
+```--volume_dims``` → The size of image patches passed to the model (default: 64 64 64). Note: this should match the patch size used during training.
 
-```--volume_dims``` → The size of image chunks passed to the model for inference (default: 64 64 64) Note: this sould match the chunk size passed to the model during training
+```--overlap``` → Patches overlap and are blended together to avoid boundary artefacts. Defaults to half of volume_dims; can be reduced to speed up inference or increased for smoother blending.
 
-```--overlap``` → Labels are predicted on overlapping image chunks and averaged (to avoid boundary artefacts). The overlap should be approximately half of the chunk volume, but can be reduced (to speed up inference time) or increased as desired.
+```--n_classes``` → Number of classes the model predicts (default: 2).
 
-```--binary_output``` → Use this flag to save label predictions as binary images. Otherwise, the softmax output from the final model layer with be saved.
-Zarr segmentations in --output_path.
+```--attention``` → Set this flag if the model was built with attention blocks in place of skip connections.
 
-```--preview``` → Use this flag to save prediction previews at regular intervals throughout inference. This is useful for checking the the model prediction is sensible without having to wait for the entire image to be processed.
+This is a first pass aimed at readability, not scale: the whole volume is held in memory. Whole-repo whittling down to inference-only, and chunked/out-of-core processing for very large volumes, can be layered on top as the migration continues.
 
 ## Citing
 If you use this model in any published work, please cite our [paper](https://doi.org/10.1093/biomethods/bpaf087).
